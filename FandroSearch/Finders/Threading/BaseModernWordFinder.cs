@@ -17,6 +17,16 @@ namespace FandroSearch.Finders.Threading {
         private FileFilters conditions = new FileFilters();
         private int count = 0;
 
+        // how far a search runs through a file before it looks at the cancellation token again
+        private const long CancellationCheckBytes = 1024 * 1024;
+
+        private string? preparedText = null;
+        private bool preparedCaseSensitive = false;
+        private BytePattern? utf8Pattern = null;
+        private BytePattern? utf16LittlePattern = null;
+        private BytePattern? utf16BigPattern = null;
+        private BytePattern? latin1Pattern = null;
+
         /// <summary>
         /// Gets or sets the search pattern.
         /// </summary>
@@ -78,108 +88,120 @@ namespace FandroSearch.Finders.Threading {
         }
 
         /// <summary>
-        /// Boyer-Moore-Horspool search using memory-mapped file pointers.
+        /// Encodes the pattern for UTF-8 and, if it has accented characters, for Latin-1. UTF-16 is
+        /// only used for files that start with a UTF-16 byte order mark.
         /// </summary>
-        unsafe protected virtual long BoyerMooreHorspoolPointersLong(string text, MemoryMappedViewAccessor accessor, long size) {
-            long ret = 0;
-
-            if (!this.casesensitive) {
-                this.pattern = this.pattern.ToUpper();
+        private void preparePatterns(string text) {
+            if (this.preparedText == text && this.preparedCaseSensitive == this.casesensitive) {
+                return;
             }
 
-            byte* ptrMemMap = (byte*)0;
+            this.utf8Pattern = new BytePattern(text, Encoding.UTF8, this.casesensitive, 1);
+            this.utf16LittlePattern = new BytePattern(text, Encoding.Unicode, this.casesensitive, 2);
+            this.utf16BigPattern = new BytePattern(text, Encoding.BigEndianUnicode, this.casesensitive, 2);
 
-            accessor.SafeMemoryMappedViewHandle.AcquirePointer(ref ptrMemMap);
+            this.latin1Pattern = !Ascii.IsValid(text) && text.All(c => c <= 0xFF)
+                ? new BytePattern(text, Encoding.Latin1, this.casesensitive, 1) : null;
 
-            int[] bad_shift = new int[char.MaxValue + 1];
-
-            for (int i = 0; i < char.MaxValue + 1; i++) {
-                bad_shift[i] = this.pattern.Length;
-            }
-
-            int last = this.pattern.Length - 1;
-
-            for (int i = 0; i < last; i++) {
-                bad_shift[this.pattern[i]] = last - i;
-            }
-
-            int patlength = this.pattern.Length;
-            long pos = patlength - 1;
-            char lastchar;
-            int numskip = 0;
-            bool found = false;
-
-            if (pos != 0) {
-                ret = -1;
-                lastchar = this.pattern[patlength - 1];
-                while (pos < size) {
-                    char tmpchar = '0';
-
-                    if (!this.casesensitive) {
-                        tmpchar = char.ToUpper(Convert.ToChar(ptrMemMap[pos]));
-                    }
-                    else {
-                        tmpchar = Convert.ToChar(ptrMemMap[pos]);
-                    }
-
-                    if (tmpchar != lastchar) {
-                        numskip = bad_shift[tmpchar];
-                    }
-                    else {
-                        int i = patlength - 1;
-                        found = true;
-                        numskip = patlength;
-                        while (i > 0) {
-                            pos--;
-
-                            if (!this.casesensitive) {
-                                tmpchar = char.ToUpper(Convert.ToChar(ptrMemMap[pos]));
-                            }
-                            else {
-                                tmpchar = Convert.ToChar(ptrMemMap[pos]);
-                            }
-
-                            if (tmpchar != this.pattern[i - 1]) {
-                                found = false;
-                                numskip = patlength - i + bad_shift[lastchar];
-                                break;
-                            }
-                            i--;
-                        }
-                    }
-
-                    if (found) {
-                        ret = pos;
-                        return ret;
-                    }
-                    pos += numskip;
-                }
-            }
-
-            return ret;
+            this.preparedText = text;
+            this.preparedCaseSensitive = this.casesensitive;
         }
 
         /// <summary>
-        /// Helper to search a file using memory-mapped Boyer-Moore-Horspool.
+        /// Boyer-Moore-Horspool search using memory-mapped file pointers.
+        /// Returns the byte position of the first match, or -1.
         /// </summary>
-        protected virtual long FindTextPointersLong(string text, FileInfo file) {
+        unsafe private static long boyerMooreHorspoolPointersLong(BytePattern pattern, byte* ptrMemMap, long size, CancellationToken token) {
+            byte[] upper = pattern.Upper;
+            byte[] lower = pattern.Lower;
+            int[] bad_shift = pattern.BadShift;
+
+            int patlength = pattern.Length;
+            int last = patlength - 1;
+            long pos = last;
+            long nextcheck = 0;
+
+            if (patlength == 0) {
+                return -1;
+            }
+
+            // pos is always the last byte of the current window
+            while (pos < size) {
+                // look at the token once per block, not on every step
+                if (pos >= nextcheck) {
+                    token.ThrowIfCancellationRequested();
+                    nextcheck = pos + CancellationCheckBytes;
+                }
+
+                int i = last;
+                byte* window = ptrMemMap + (pos - last);
+
+                while (i >= 0 && (window[i] == upper[i] || window[i] == lower[i])) {
+                    i--;
+                }
+
+                if (i < 0 && pattern.Accepts(new ReadOnlySpan<byte>(window, patlength), pos - last)) {
+                    return pos - last;
+                }
+
+                pos += bad_shift[ptrMemMap[pos]];
+            }
+
+            return -1;
+        }
+
+        /// <summary>
+        /// Searches the mapped file in each encoding that applies to it.
+        /// </summary>
+        unsafe private long findInView(MemoryMappedViewAccessor accessor, long size, CancellationToken token) {
+            byte* ptrMemMap = (byte*)0;
+
+            accessor.SafeMemoryMappedViewHandle.AcquirePointer(ref ptrMemMap);
+            try {
+                long ret = -1;
+
+                if (size >= 2 && ptrMemMap[0] == 0xFF && ptrMemMap[1] == 0xFE) {
+                    ret = boyerMooreHorspoolPointersLong(this.utf16LittlePattern!, ptrMemMap, size, token);
+                }
+                else if (size >= 2 && ptrMemMap[0] == 0xFE && ptrMemMap[1] == 0xFF) {
+                    ret = boyerMooreHorspoolPointersLong(this.utf16BigPattern!, ptrMemMap, size, token);
+                }
+
+                if (ret == -1) {
+                    ret = boyerMooreHorspoolPointersLong(this.utf8Pattern!, ptrMemMap, size, token);
+                }
+
+                if (ret == -1 && this.latin1Pattern != null) {
+                    ret = boyerMooreHorspoolPointersLong(this.latin1Pattern, ptrMemMap, size, token);
+                }
+
+                return ret;
+            }
+            finally {
+                // without this the file stays mapped (and locked on Windows) until the process ends
+                accessor.SafeMemoryMappedViewHandle.ReleasePointer();
+            }
+        }
+
+        /// <summary>
+        /// Finds text in a file using memory-mapped file with Boyer-Moore-Horspool search.
+        /// Returns the byte position of the first match, or -1.
+        /// </summary>
+        protected virtual long FindTextPointersLong(string text, FileInfo file, CancellationToken token) {
             long ret = -1;
+
+            this.preparePatterns(text);
 
             try {
                 using (MemoryMappedFile memfile = MemoryMappedFile.CreateFromFile(
                       file.FullName, FileMode.Open, null, 0, MemoryMappedFileAccess.Read)) {
-                    try {
-                        using (MemoryMappedViewAccessor accessor = memfile.CreateViewAccessor(
-                            0, file.Length, MemoryMappedFileAccess.Read)) {
-                            ret = this.BoyerMooreHorspoolPointersLong(text, accessor, file.Length);
-                        }
-                    }
-                    catch (Exception ex) {
-                        Trace.TraceError(ex.Message + " -- " + file.FullName + " - " + file.Length);
+                    using (MemoryMappedViewAccessor accessor = memfile.CreateViewAccessor(
+                        0, file.Length, MemoryMappedFileAccess.Read)) {
+                        ret = this.findInView(accessor, file.Length, token);
                     }
                 }
             }
-            catch (Exception ex) {
+            catch (Exception ex) when (ex is not OperationCanceledException) {
                 Trace.TraceError(ex.Message + " -- " + file.FullName + " - " + file.Length);
             }
 

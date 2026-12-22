@@ -1370,4 +1370,40 @@ public class MatcherTests {
     }
 
     #endregion
+
+    #region Whole Days and TB
+
+    [Theory]
+    [InlineData(MatcherEnums.MatcherAction.Equals, 0, true)]
+    [InlineData(MatcherEnums.MatcherAction.Equals, 1, false)]
+    [InlineData(MatcherEnums.MatcherAction.NotEquals, 0, false)]
+    [InlineData(MatcherEnums.MatcherAction.NotEquals, 1, true)]
+    public void DateTimeMatcher_DateWithoutTime_ComparesWholeDay(MatcherEnums.MatcherAction action, int daysLater, bool expected) {
+        // Arrange
+        DateTime day = new DateTime(2024, 3, 15);
+        DateTimeMatcher matcher = new DateTimeMatcher {
+            CompareValue = day,
+            CurrentValue = day.AddDays(daysLater).AddHours(14).AddMinutes(30),
+            MatcherAction = action
+        };
+
+        // Act & Assert
+        Assert.Equal(expected, matcher.DoMatch());
+    }
+
+    [Fact]
+    public void FileSizeMatcher_TB_ConvertsCorrectly() {
+        // Arrange
+        FileSizeMatcher matcher = new FileSizeMatcher {
+            CompareValue = 2,
+            CurrentValue = 2L * 1024 * 1024 * 1024 * 1024,
+            Units = SizeState.TB,
+            MatcherAction = MatcherEnums.MatcherAction.Equals
+        };
+
+        // Act & Assert
+        Assert.True(matcher.DoMatch());
+    }
+
+    #endregion
 }

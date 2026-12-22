@@ -51,9 +51,7 @@ namespace FandroSearch.Finders.Matching {
                     actvalue = this.CompareValue * (1024 * 1024 * 1024);
                     break;  
                 case SizeState.TB:
-                    // um this is getting big to fit in an integer
-                    // - we'll return 0 for now...
-                    actvalue = this.CompareValue * (1024 * 1024 * 1024);
+                    actvalue = this.CompareValue * (1024L * 1024 * 1024 * 1024);
                     break;
             }
 

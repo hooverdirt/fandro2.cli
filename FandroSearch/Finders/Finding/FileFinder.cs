@@ -61,71 +61,71 @@ namespace FandroSearch.Finders.Finding {
         private void doExecute() {
             Queue<DirectoryInfo> directories = new Queue<DirectoryInfo>();
 
-            if (this.startFolder.Contains(';')) {
-                string[] strings = this.startFolder.Split(new char[] { ';' });
-                foreach(string t in strings) {
+            // a list may end with ';' or have spaces around its folders
+            string[] folders = this.startFolder.Contains(';')
+                ? this.startFolder.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                : new string[] { this.startFolder };
+
+            foreach (string t in folders) {
+                if (Directory.Exists(t)) {
                     directories.Enqueue(new DirectoryInfo(t));
                 }
+                else {
+                    // report it, but still search the other folders
+                    ErrorOccurred?.Invoke(this, new FileFinderErrorEventArgs("Folder not found: " + t, t));
+                }
             }
-            else {
-                directories.Enqueue(new DirectoryInfo(this.startFolder));
-            }
 
-            // is this necessary: I'm pretty sure that the multiselection mode 
-            // guarantees if a folder exists.... Singlemode not - but.... I'd
-            // vote for taking this out...
-            if (Directory.Exists(directories.Peek().FullName)) {
-                IEnumerable<DirectoryInfo>? subdirectories = null;
-                while (directories.Count > 0 && !cancelProcessing) {
-                    DirectoryInfo currentdir = directories.Dequeue();
+            IEnumerable<DirectoryInfo>? subdirectories = null;
+            while (directories.Count > 0 && !cancelProcessing) {
+                DirectoryInfo currentdir = directories.Dequeue();
 
-                    if (this.FolderProcessingEvent != null) {
-                        FolderProcessingEventArgs args = new FolderProcessingEventArgs(currentdir);
-                        this.FolderProcessingEvent(this, args);
+                if (this.FolderProcessingEvent != null) {
+                    FolderProcessingEventArgs args = new FolderProcessingEventArgs(currentdir);
+                    this.FolderProcessingEvent(this, args);
 
-                        if (args.Cancelled) {
-                            cancelProcessing = true;
-                            break;
-                        }
+                    if (args.Cancelled) {
+                        cancelProcessing = true;
+                        break;
+                    }
+                }
+
+                try {
+                    if (recurse) {
+                        subdirectories = currentdir.EnumerateDirectories(this.folderMask,
+                            new EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = true });
                     }
 
-                    try {
-                        if (recurse) {
-                            subdirectories = currentdir.EnumerateDirectories(this.folderMask,
-                                new EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = true });
-                        }
+                    IEnumerable<FileInfo> files = currentdir.EnumerateFiles(fileMask, fileOptions ?? new EnumerationOptions());
 
-                        IEnumerable<FileInfo> files = currentdir.EnumerateFiles(fileMask, fileOptions ?? new EnumerationOptions());
+                    foreach (FileInfo file in files) {
+                        if (FileFoundEvent != null) {
+                            FileFoundEventArgs arg = new FileFoundEventArgs(file);
+                            FileFoundEvent(this, arg);
 
-                        foreach (FileInfo file in files) {
-                            if (FileFoundEvent != null) {
-                                FileFoundEventArgs arg = new FileFoundEventArgs(file);
-                                FileFoundEvent(this, arg);
-
-                                if (arg.Cancelled) {
-                                    cancelProcessing = true;
-                                    break;
-                                }
-                            }
-                        }
-                    }
-                    catch (Exception e) {
-                        FileFinderErrorEventArgs errorArgs = new FileFinderErrorEventArgs(e.Message, currentdir.FullName);
-                        ErrorOccurred?.Invoke(this, errorArgs);
-                        continue;
-                    }
-
-                    // if subdirectories has no results AND we do recursion...
-                    if (subdirectories != null && recurse && !cancelProcessing) {
-                        // add directories
-                        foreach (DirectoryInfo subdir in subdirectories) {
-                            if (subdir.Name != "." || subdir.Name != "..") {
-                                directories.Enqueue(subdir);
-                            }
-
-                            if (cancelProcessing) {
+                            if (arg.Cancelled) {
+                                cancelProcessing = true;
                                 break;
                             }
+                        }
+                    }
+                }
+                catch (Exception e) when (e is not OperationCanceledException) {
+                    FileFinderErrorEventArgs errorArgs = new FileFinderErrorEventArgs(e.Message, currentdir.FullName);
+                    ErrorOccurred?.Invoke(this, errorArgs);
+                    continue;
+                }
+
+                // if subdirectories has no results AND we do recursion...
+                if (subdirectories != null && recurse && !cancelProcessing) {
+                    // add directories
+                    foreach (DirectoryInfo subdir in subdirectories) {
+                        if (subdir.Name != "." || subdir.Name != "..") {
+                            directories.Enqueue(subdir);
+                        }
+
+                        if (cancelProcessing) {
+                            break;
                         }
                     }
                 }

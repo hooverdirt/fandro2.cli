@@ -47,7 +47,7 @@ namespace FandroSearch.Finders.Threading {
 
                     if (p.Length > 0 && bconditions == true) {
                         if (!String.IsNullOrEmpty(this.Pattern)) {
-                            long position = this.FindTextPointersLong(this.Pattern, p);
+                            long position = this.FindTextPointersLong(this.Pattern, p, token);
                             if (position > -1) {
                                 this.Count++;
                                 progress?.Report(new FileMatchReport(p, position));

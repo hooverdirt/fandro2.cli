@@ -71,7 +71,9 @@ FoldersWordFinder finder = new FoldersWordFinder
 
 List<string> fileMatches = new List<string>();
 
-Progress<SearchReport> progress = new Progress<SearchReport>(report =>
+// Not Progress<T>: without a UI thread it hands reports to the thread pool, so some could
+// arrive after the results were printed.
+DirectProgress<SearchReport> progress = new DirectProgress<SearchReport>(report =>
 {
     switch (report)
     {
@@ -114,4 +116,12 @@ Positional:
   <search term>   Text pattern to find in file contents (optional)
                    If omitted, lists all files matching the mask.
 """);
+}
+
+/// <summary>
+/// Handles every report immediately, on the thread that sends it.
+/// </summary>
+sealed class DirectProgress<T>(Action<T> handler) : IProgress<T>
+{
+    public void Report(T value) => handler(value);
 }

@@ -11,6 +11,16 @@ namespace FandroSearch.Finders.Matching {
         // user data
         public DateTime CompareValue { get; set; }
 
+        /// <summary>
+        /// A compare value without a time (what a date picker returns) means that whole day.
+        /// </summary>
+        /// <returns></returns>
+        private bool isSameMoment() {
+            return CompareValue.TimeOfDay == TimeSpan.Zero
+                ? CurrentValue.Date == CompareValue.Date
+                : CurrentValue == CompareValue;
+        }
+
 
         /// <summary>
         /// 
@@ -21,10 +31,10 @@ namespace FandroSearch.Finders.Matching {
 
             switch (this.MatcherAction) {
                 case MatcherEnums.MatcherAction.Equals:
-                    res = CurrentValue == CompareValue;
+                    res = isSameMoment();
                     break;
                 case MatcherEnums.MatcherAction.NotEquals:
-                    res = CurrentValue != CompareValue;
+                    res = !isSameMoment();
                     break;
                 case MatcherEnums.MatcherAction.Less:
                     res = CurrentValue < CompareValue;

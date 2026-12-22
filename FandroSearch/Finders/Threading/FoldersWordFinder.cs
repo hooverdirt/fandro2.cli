@@ -89,7 +89,7 @@ namespace FandroSearch.Finders.Threading {
                     long position = -1;
                     bool searched = !String.IsNullOrEmpty(this.Pattern);
                     if (searched) {
-                        position = this.FindTextPointersLong(this.Pattern, e.FileInfo);
+                        position = this.FindTextPointersLong(this.Pattern, e.FileInfo, token);
                     }
 
                     // Report only when:

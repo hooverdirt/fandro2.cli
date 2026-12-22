@@ -671,4 +671,53 @@ public class FileFinderTests : IDisposable {
     }
 
     #endregion
+
+    #region Folder List Handling
+
+    [Theory]
+    [InlineData("{0};")]
+    [InlineData(";{0};;")]
+    [InlineData(" {0} ; ")]
+    public void Execute_FolderList_IgnoresEmptyEntries(string list) {
+        // Arrange
+        CreateFile("a.txt", "content");
+        FileFinder finder = new FileFinder {
+            TargetFolder = String.Format(list, this._testDirectory),
+            FileMask = "*.txt"
+        };
+
+        List<FileInfo> foundFiles = new List<FileInfo>();
+        finder.FileFoundEvent += (s, e) => foundFiles.Add(e.FileInfo!);
+
+        // Act
+        finder.Execute();
+
+        // Assert
+        Assert.Single(foundFiles);
+    }
+
+    [Fact]
+    public void Execute_FirstFolderMissing_ReportsItAndSearchesTheRest() {
+        // Arrange
+        CreateFile("a.txt", "content");
+        string missing = Path.Combine(this._testDirectory, "does_not_exist_xyz");
+        FileFinder finder = new FileFinder {
+            TargetFolder = missing + ";" + this._testDirectory,
+            FileMask = "*.txt"
+        };
+
+        List<FileInfo> foundFiles = new List<FileInfo>();
+        List<string?> errorFolders = new List<string?>();
+        finder.FileFoundEvent += (s, e) => foundFiles.Add(e.FileInfo!);
+        finder.ErrorOccurred += (s, e) => errorFolders.Add(e.FolderPath);
+
+        // Act
+        finder.Execute();
+
+        // Assert
+        Assert.Single(foundFiles);
+        Assert.Equal(missing, Assert.Single(errorFolders));
+    }
+
+    #endregion
 }
