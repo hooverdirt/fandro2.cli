@@ -11,6 +11,7 @@ namespace FandroSearch.Finders.Threading {
     public class FoldersWordFinder : BaseModernWordFinder {
         private string startingfolder = String.Empty;
         private bool recursive = false;
+        private bool includeHidden = false;
         private FileFinder? findfiler = null;
         private int filesScanned = 0;
         private string? mask = String.Empty;
@@ -21,6 +22,14 @@ namespace FandroSearch.Finders.Threading {
         public bool Recursive {
             get { return this.recursive; }
             set { this.recursive = value; }
+        }
+
+        /// <summary>
+        /// Gets or sets whether to search hidden files and folders too.
+        /// </summary>
+        public bool IncludeHidden {
+            get { return this.includeHidden; }
+            set { this.includeHidden = value; }
         }
 
         /// <summary>
@@ -108,6 +117,7 @@ namespace FandroSearch.Finders.Threading {
                 findfiler.TargetFolder = startingfolder;
                 findfiler.FileMask = mask ?? "*";
                 findfiler.Recursive = recursive;
+                findfiler.IncludeHidden = this.includeHidden;
                 findfiler.FileFoundEvent += Findfiler_FileFoundEvent;
                 findfiler.FolderProcessingEvent += Findfiler_FolderProcessingEvent;
                 findfiler.ErrorOccurred += Findfiler_ErrorOccurredEvent;

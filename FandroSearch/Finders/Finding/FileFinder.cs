@@ -15,6 +15,7 @@ namespace FandroSearch.Finders.Finding {
         private EnumerationOptions? folderOptions = null;
         private EnumerationOptions? fileOptions = null;
         private bool recurse = false;
+        private bool includeHidden = false;
         private bool cancelProcessing = false;
 
 
@@ -59,7 +60,13 @@ namespace FandroSearch.Finders.Finding {
         /// 
         /// </summary>
         private void doExecute() {
-            Queue<DirectoryInfo> directories = new Queue<DirectoryInfo>();
+            // every folder with its real location, so without any links in the path
+            Queue<(DirectoryInfo Directory, string RealPath)> directories = new Queue<(DirectoryInfo Directory, string RealPath)>();
+
+            // Folders that were found before, by their real location. A link can lead back to a
+            // folder above it, and without this the search would go around in circles.
+            HashSet<string> visited = new HashSet<string>(
+                OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
 
             // a list may end with ';' or have spaces around its folders
             string[] folders = this.startFolder.Contains(';')
@@ -68,7 +75,11 @@ namespace FandroSearch.Finders.Finding {
 
             foreach (string t in folders) {
                 if (Directory.Exists(t)) {
-                    directories.Enqueue(new DirectoryInfo(t));
+                    string realPath = getRealPath(t);
+
+                    if (visited.Add(realPath)) {
+                        directories.Enqueue((new DirectoryInfo(t), realPath));
+                    }
                 }
                 else {
                     // report it, but still search the other folders
@@ -78,7 +89,7 @@ namespace FandroSearch.Finders.Finding {
 
             IEnumerable<DirectoryInfo>? subdirectories = null;
             while (directories.Count > 0 && !cancelProcessing) {
-                DirectoryInfo currentdir = directories.Dequeue();
+                (DirectoryInfo currentdir, string currentRealPath) = directories.Dequeue();
 
                 if (this.FolderProcessingEvent != null) {
                     FolderProcessingEventArgs args = new FolderProcessingEventArgs(currentdir);
@@ -93,7 +104,11 @@ namespace FandroSearch.Finders.Finding {
                 try {
                     if (recurse) {
                         subdirectories = currentdir.EnumerateDirectories(this.folderMask,
-                            new EnumerationOptions { RecurseSubdirectories = false, IgnoreInaccessible = true });
+                            new EnumerationOptions {
+                                RecurseSubdirectories = false,
+                                IgnoreInaccessible = true,
+                                AttributesToSkip = this.getAttributesToSkip()
+                            });
                     }
 
                     IEnumerable<FileInfo> files = currentdir.EnumerateFiles(fileMask, fileOptions ?? new EnumerationOptions());
@@ -120,8 +135,11 @@ namespace FandroSearch.Finders.Finding {
                 if (subdirectories != null && recurse && !cancelProcessing) {
                     // add directories
                     foreach (DirectoryInfo subdir in subdirectories) {
-                        if (subdir.Name != "." || subdir.Name != "..") {
-                            directories.Enqueue(subdir);
+                        string realPath = isLink(subdir)
+                            ? getRealPath(subdir.FullName) : Path.Combine(currentRealPath, subdir.Name);
+
+                        if (visited.Add(realPath)) {
+                            directories.Enqueue((subdir, realPath));
                         }
 
                         if (cancelProcessing) {
@@ -130,6 +148,67 @@ namespace FandroSearch.Finders.Finding {
                     }
                 }
             }
+        }
+
+        /// <summary>
+        /// Files and folders of the system are always skipped, hidden ones unless they are asked for.
+        /// </summary>
+        private FileAttributes getAttributesToSkip() {
+            return this.includeHidden ? FileAttributes.System : FileAttributes.System | FileAttributes.Hidden;
+        }
+
+        /// <summary>
+        /// A symbolic link or a junction. Other special folders, such as those of OneDrive, are
+        /// marked in the same way, but don't lead to another place.
+        /// </summary>
+        private static bool isLink(DirectoryInfo directory) {
+            return directory.Attributes.HasFlag(FileAttributes.ReparsePoint) && directory.LinkTarget != null;
+        }
+
+        /// <summary>
+        /// The location of a folder after following every link in its path.
+        /// </summary>
+        private static string getRealPath(string path) {
+            string fullPath = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+
+            try {
+                // a link can lead to a path with links in it, but not endlessly
+                for (int i = 0; i < 40; i++) {
+                    string? next = followFirstLink(fullPath);
+
+                    if (next == null) {
+                        break;
+                    }
+
+                    fullPath = next;
+                }
+            }
+            catch (Exception e) when (e is IOException || e is UnauthorizedAccessException) {
+                // a link that can't be read: use the path as far as it is known
+            }
+
+            return fullPath;
+        }
+
+        /// <summary>
+        /// Replaces the first link in a path by the place it leads to, or returns null without links.
+        /// </summary>
+        private static string? followFirstLink(string fullPath) {
+            string current = Path.GetPathRoot(fullPath) ?? String.Empty;
+            string[] names = fullPath.Substring(current.Length).Split(
+                new char[] { Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar }, StringSplitOptions.RemoveEmptyEntries);
+
+            for (int i = 0; i < names.Length; i++) {
+                current = Path.Combine(current, names[i]);
+                FileSystemInfo? target = new DirectoryInfo(current).ResolveLinkTarget(false);
+
+                if (target != null) {
+                    string rest = Path.Combine(names.Skip(i + 1).ToArray());
+                    return Path.TrimEndingDirectorySeparator(Path.GetFullPath(Path.Combine(target.FullName, rest)));
+                }
+            }
+
+            return null;
         }
 
         /// <summary>
@@ -173,6 +252,21 @@ namespace FandroSearch.Finders.Finding {
         public bool Recursive {
             get { return recurse; }
             set { recurse = value; }
+        }
+
+        /// <summary>
+        /// Whether to search hidden files and folders too. On macOS and Linux those are the ones
+        /// with a name that starts with a dot.
+        /// </summary>
+        public bool IncludeHidden {
+            get { return this.includeHidden; }
+            set {
+                this.includeHidden = value;
+
+                if (this.fileOptions != null) {
+                    this.fileOptions.AttributesToSkip = this.getAttributesToSkip();
+                }
+            }
         }
 
 

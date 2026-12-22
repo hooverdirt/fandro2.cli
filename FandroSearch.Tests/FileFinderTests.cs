@@ -4,6 +4,7 @@ namespace FandroSearch.Tests;
 
 public class FileFinderTests : IDisposable {
     private readonly string _testDirectory;
+    private readonly List<string> _links = new List<string>();
 
     public FileFinderTests() {
         this._testDirectory = Path.Combine(Path.GetTempPath(), "FandroSearch.Tests.FileFinder", Guid.NewGuid().ToString());
@@ -11,6 +12,12 @@ public class FileFinderTests : IDisposable {
     }
 
     public void Dispose() {
+        // A folder with a junction in it can't be deleted in one go on Windows, so take away the
+        // links first. This only removes the link, never the folder it leads to.
+        foreach (string link in this._links) {
+            Directory.Delete(link);
+        }
+
         if (Directory.Exists(this._testDirectory)) {
             Directory.Delete(this._testDirectory, true);
         }
@@ -717,6 +724,127 @@ public class FileFinderTests : IDisposable {
         // Assert
         Assert.Single(foundFiles);
         Assert.Equal(missing, Assert.Single(errorFolders));
+    }
+
+    #endregion
+
+    #region Links and Hidden Files
+
+    private List<string> FindNames(FileFinder finder) {
+        List<string> names = new List<string>();
+        finder.FileFoundEvent += (s, e) => names.Add(e.FileInfo!.Name);
+        finder.Execute();
+        names.Sort(StringComparer.Ordinal);
+        return names;
+    }
+
+    /// <summary>
+    /// Windows only allows links for administrators or in developer mode, so there these tests
+    /// use a junction.
+    /// </summary>
+    private void CreateFolderLink(string link, string target) {
+        if (OperatingSystem.IsWindows()) {
+            using System.Diagnostics.Process process = System.Diagnostics.Process.Start(
+                new System.Diagnostics.ProcessStartInfo("cmd.exe", $"/c mklink /J \"{link}\" \"{target}\"") {
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true
+                })!;
+            process.WaitForExit();
+            Assert.Equal(0, process.ExitCode);
+        }
+        else {
+            Directory.CreateSymbolicLink(link, target);
+        }
+
+        this._links.Add(link);
+    }
+
+    [Fact]
+    public void Execute_LinkToFolderAbove_FindsEveryFileOnce() {
+        // Arrange
+        CreateFile("a.txt", "content");
+        CreateFile("sub/b.txt", "content");
+        this.CreateFolderLink(Path.Combine(this._testDirectory, "sub", "loop"), this._testDirectory);
+
+        // Act
+        List<string> names = this.FindNames(new FileFinder { TargetFolder = this._testDirectory, Recursive = true });
+
+        // Assert
+        Assert.Equal(new List<string> { "a.txt", "b.txt" }, names);
+    }
+
+    [Fact]
+    public void Execute_StartFolderIsReachedThroughALink_FindsEveryFileOnce() {
+        // Arrange - the start folder and the loop use a different path to the same place
+        CreateFile("real/a.txt", "content");
+        CreateFile("real/sub/b.txt", "content");
+        this.CreateFolderLink(Path.Combine(this._testDirectory, "entry"), Path.Combine(this._testDirectory, "real"));
+        this.CreateFolderLink(Path.Combine(this._testDirectory, "real", "sub", "loop"), Path.Combine(this._testDirectory, "real"));
+
+        // Act
+        List<string> names = this.FindNames(new FileFinder {
+            TargetFolder = Path.Combine(this._testDirectory, "entry"),
+            Recursive = true
+        });
+
+        // Assert
+        Assert.Equal(new List<string> { "a.txt", "b.txt" }, names);
+    }
+
+    [Fact]
+    public void Execute_LinkToAnotherFolder_IsStillFollowed() {
+        // Arrange
+        CreateFile("search/a.txt", "content");
+        CreateFile("elsewhere/b.txt", "content");
+        this.CreateFolderLink(Path.Combine(this._testDirectory, "search", "link"), Path.Combine(this._testDirectory, "elsewhere"));
+
+        // Act
+        List<string> names = this.FindNames(new FileFinder {
+            TargetFolder = Path.Combine(this._testDirectory, "search"),
+            Recursive = true
+        });
+
+        // Assert
+        Assert.Equal(new List<string> { "a.txt", "b.txt" }, names);
+    }
+
+    [Fact]
+    public void Execute_OverlappingFolders_FindsEveryFileOnce() {
+        // Arrange
+        CreateFile("a.txt", "content");
+        CreateFile("sub/b.txt", "content");
+        string list = Path.Combine(this._testDirectory, "sub") + ";" + this._testDirectory + ";" + this._testDirectory;
+
+        // Act
+        List<string> names = this.FindNames(new FileFinder { TargetFolder = list, Recursive = true });
+
+        // Assert
+        Assert.Equal(new List<string> { "a.txt", "b.txt" }, names);
+    }
+
+    [Theory]
+    [InlineData(false, 1)]
+    [InlineData(true, 3)]
+    public void Execute_IncludeHidden_DecidesAboutHiddenFilesAndFolders(bool includeHidden, int expected) {
+        // Arrange
+        CreateFile("a.txt", "content");
+        string file = CreateFile(".hidden.txt", "content");
+        string folder = Path.GetDirectoryName(CreateFile(".folder/b.txt", "content"))!;
+
+        if (OperatingSystem.IsWindows()) {
+            File.SetAttributes(file, FileAttributes.Hidden);
+            File.SetAttributes(folder, FileAttributes.Directory | FileAttributes.Hidden);
+        }
+
+        // Act
+        List<string> names = this.FindNames(new FileFinder {
+            TargetFolder = this._testDirectory,
+            Recursive = true,
+            IncludeHidden = includeHidden
+        });
+
+        // Assert
+        Assert.Equal(expected, names.Count);
     }
 
     #endregion
