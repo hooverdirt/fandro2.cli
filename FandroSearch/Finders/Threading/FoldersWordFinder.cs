@@ -94,10 +94,12 @@ namespace FandroSearch.Finders.Threading {
 
                 ///progress?.Report(new StatusReport(e.FileInfo.FullName + " " + (bconditions ? "(match)" : "(no match)")));
 
-                if (e.FileInfo != null && e.FileInfo.Length > 0 && bconditions == true) {
+                if (e.FileInfo != null && bconditions == true) {
                     long position = -1;
                     bool searched = !String.IsNullOrEmpty(this.Pattern);
-                    if (searched) {
+
+                    // an empty file has no text to find, but it does belong in a list of files
+                    if (searched && e.FileInfo.Length > 0) {
                         position = this.FindTextPointersLong(this.Pattern, e.FileInfo, token);
                     }
 

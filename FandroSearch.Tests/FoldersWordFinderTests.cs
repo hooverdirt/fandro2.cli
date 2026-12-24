@@ -186,6 +186,33 @@ public class FoldersWordFinderTests : IDisposable {
 
     #region Conditions/Filter Integration
 
+    [Theory]
+    [InlineData("", false, 2)]
+    [InlineData("", true, 1)]
+    [InlineData("text", false, 1)]
+    [InlineData("text", true, 0)]
+    public async Task DoWorkAsync_EmptyFiles_AreOnlyListedWithoutAPattern(string pattern, bool onlyEmpty, int expected) {
+        CreateFile("empty.txt", "");
+        CreateFile("full.txt", "text");
+        FoldersWordFinder finder = new FoldersWordFinder {
+            StartFolder = this._testDirectory,
+            Mask = "*.txt",
+            Pattern = pattern
+        };
+
+        if (onlyEmpty) {
+            finder.Conditions.AddMatcher(new FileSizeMatcher {
+                CompareValue = 0,
+                MatcherAction = MatcherEnums.MatcherAction.Equals,
+                MatcherType = MatcherEnums.MatcherType.FileSize
+            });
+        }
+
+        await finder.DoWorkAsync(new Progress<SearchReport>(), CancellationToken.None);
+
+        Assert.Equal(expected, finder.Count);
+    }
+
     [Fact]
     public async Task DoWorkAsync_WithConditions_MatchesSizeFilter() {
         // Arrange

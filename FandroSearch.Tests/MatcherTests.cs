@@ -176,6 +176,58 @@ public class MatcherTests {
         File.Delete(tempFile);
     }
 
+    [Theory]
+    [InlineData(300 * 1024 - 513, 300, SizeState.KB, false)]
+    [InlineData(300 * 1024 - 512, 300, SizeState.KB, true)]
+    [InlineData(300 * 1024, 300, SizeState.KB, true)]
+    [InlineData(300 * 1024 + 511, 300, SizeState.KB, true)]
+    [InlineData(300 * 1024 + 512, 300, SizeState.KB, false)]
+    [InlineData(1500000, 1, SizeState.MB, true)]
+    [InlineData(1600000, 1, SizeState.MB, false)]
+    [InlineData(1600000, 2, SizeState.MB, true)]
+    [InlineData(3L * 1024 * 1024 * 1024 + 5, 3, SizeState.GB, true)]
+    [InlineData(2L * 1024 * 1024 * 1024 * 1024 - 5, 2, SizeState.TB, true)]
+    [InlineData(300, 300, SizeState.B, true)]
+    [InlineData(301, 300, SizeState.B, false)]
+    [InlineData(0, 0, SizeState.B, true)]
+    [InlineData(1, 0, SizeState.B, false)]
+    [InlineData(long.MaxValue, 0, SizeState.KB, false)]
+    public void FileSizeMatcher_Equals_RoundsToTheUnit(long size, long compare, SizeState units, bool expected) {
+        FileSizeMatcher matcher = new FileSizeMatcher { CurrentValue = size, CompareValue = compare, Units = units };
+
+        matcher.MatcherAction = MatcherEnums.MatcherAction.Equals;
+        Assert.Equal(expected, matcher.DoMatch());
+
+        matcher.MatcherAction = MatcherEnums.MatcherAction.NotEquals;
+        Assert.Equal(!expected, matcher.DoMatch());
+    }
+
+    [Theory]
+    [InlineData(300 * 1024 - 1, true, false)]
+    [InlineData(300 * 1024, false, false)]
+    [InlineData(300 * 1024 + 1, false, true)]
+    public void FileSizeMatcher_LessAndGreater_AreExact(long size, bool isLess, bool isGreater) {
+        FileSizeMatcher matcher = new FileSizeMatcher { CurrentValue = size, CompareValue = 300, Units = SizeState.KB };
+
+        matcher.MatcherAction = MatcherEnums.MatcherAction.Less;
+        Assert.Equal(isLess, matcher.DoMatch());
+
+        matcher.MatcherAction = MatcherEnums.MatcherAction.Greater;
+        Assert.Equal(isGreater, matcher.DoMatch());
+    }
+
+    [Fact]
+    public void FileSizeMatcher_HugeCompareValue_IsLargerThanAnyFile() {
+        FileSizeMatcher matcher = new FileSizeMatcher {
+            CurrentValue = 5,
+            CompareValue = 9_000_000,
+            Units = SizeState.TB,
+            MatcherAction = MatcherEnums.MatcherAction.Less
+        };
+
+        Assert.True(matcher.DoMatch());
+    }
+
     #endregion
 
     #region IntegerMatcher
